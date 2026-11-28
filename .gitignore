@@ -1,3 +1,9 @@
 node_modules/
 package-lock.json
 *.DS_Store
+
+# huxiang-product-3d：渲染产物
+skills/huxiang-product-3d/out/
+skills/huxiang-product-3d/film/out/
+skills/huxiang-product-3d/film/renders/
+__pycache__/
