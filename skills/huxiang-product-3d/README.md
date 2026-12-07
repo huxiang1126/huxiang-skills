@@ -8,6 +8,44 @@
 
 上面这块表是 188 行代码，219 个零件。
 
+## 用它搭出来的一座乐园
+
+**在线试玩：https://huxiang1126.github.io/huxiang-skills/park/**
+
+九个游乐设施、一座大门、喷泉、小吃车和树，全部是 `kit/examples/` 里的脚本生成的。进园时天快黑了，设施都暗着。点一个设施把它点亮，它就转起来、响起八音盒；还能坐上去，从木马、吊舱、秋千或过山车的座位上看乐园。九个全部点亮后放烟花。
+
+![旋转木马](docs/images/carousel.jpg)
+
+![摩天轮](docs/images/ferris.jpg)
+
+| 设施 | 脚本 | 看点 |
+|---|---|---|
+| 旋转木马 | `carousel.py` | 18 匹马，每匹八十多个零件：鬃毛、尾巴、鞍垫、笼头 |
+| 摩天轮 | `ferris.py` | 16 个吊舱只做 4 个原件，其余共用几何 |
+| 飞椅 | `swing.py` | 24 把椅子，转起来往外甩 |
+| 过山车 | `coaster.py` | 跑道是一条闭合曲线，倾斜角按弯道算；车速在网页里按高度算 |
+| 马戏团 | `circus.py` | 两层条纹篷顶，彩旗从顶上拉到四周 |
+| 跳楼机 | `tower.py` | 全园最高，33.6 米 |
+| 海盗船 | `ship.py` | 船身是沿曲线蒙出来的 |
+| 咖啡杯 | `teacups.py` | 转台转，每只杯子自己转 |
+| 热气球转盘 | `balloons.py` | 八只条纹气球 |
+| 大门、路灯 | `gate.py` | |
+| 喷泉、小吃车、树、长椅 | `scenery.py` | |
+
+共同的风格（同一组粉彩、同一种金、同一种灯泡、黄昏的布景）在 `kit/park.py`，每个设施的脚本开头写一句 `from park import *`。
+
+自己搭一遍：
+
+```bash
+for n in carousel ferris swing coaster circus gate tower ship teacups balloons scenery; do
+  blender -b --factory-startup -P kit/examples/$n.py -- --glb out/kit/$n.glb
+done
+python3 kit/park_page.py site        # 网页和模型都放进 site/，用任何静态服务器打开
+python3 -m http.server -d site 8000
+```
+
+想看单个设施的黄昏渲染图，给它的脚本加 `--hero`。
+
 ## 它解决什么
 
 让 AI 写 Blender 脚本并不难，难的是做出来的东西像不像。这个项目把“像”拆成了三件可以检查的事：
@@ -78,7 +116,10 @@ bash film/src/render_film.sh
 ```
 SKILL.md               给 AI 的工作说明
 kit/pk.py              建模工具包
+kit/park.py            乐园的共同风格
+kit/park_page.html     乐园网页（点亮、坐上去、八音盒、烟花）
 kit/examples/watch.py  示例：40 毫米潜水表
+kit/examples/*.py      九个游乐设施、大门、点缀
 film/src/              短片的脚本，一幕一个
 film/assets/           Leica M3 模型和由它算出来的线稿、零件数据、数字图集
 docs/                  两篇说明

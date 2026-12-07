@@ -120,6 +120,13 @@ def enamel(name, color=(0.012, 0.013, 0.016), rough=0.32, coat=0.0):
     return m
 
 
+def painted_resin(name, color, rough=0.40):
+    """上了漆的树脂（人偶、摆件）：半哑光，一层很薄的清漆，不透光，不是金属。"""
+    m, N, L, b = _new(name)
+    _set(b, Base_Color=(*color, 1), Metallic=0.0, Roughness=rough, Coat_Weight=0.2, Coat_Roughness=0.3)
+    return m
+
+
 @_cached
 def matte(name, color=(0.9, 0.9, 0.88)):
     m, N, L, b = _new(name)
@@ -659,4 +666,382 @@ def dump_parts(path):
         lo, hi = bounds([p["obj"]])
         out.append(dict(name=p["name"], stage=p["stage"], lo=[round(x, 6) for x in lo], hi=[round(x, 6) for x in hi]))
     json.dump(out, open(path, "w"), ensure_ascii=False, indent=0)
+    return out
+
+
+# ------------------------------------------------------------------ 人偶、摆件用的三样造法
+def flat(o):
+    """切面风格：关掉平滑，每个面一个法线（低多边形人偶）。"""
+    if o.type == "MESH":
+        for p in o.data.polygons:
+            p.use_smooth = False
+        o.data.update()
+    return o
+
+
+def _fix_normals(o):
+    import bmesh
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(o.data); bm.free(); o.data.update()
+    return o
+
+
+def loft(name, sections, mat, cap=True, smooth=False):
+    """放样：一串截面（每个截面是一圈三维点，点数相同、方向一致），首尾相接蒙成封闭形体。四肢、躯干、袖子、裤腿。"""
+    n = len(sections[0])
+    verts = [tuple(v) for sec in sections for v in sec]
+    faces = []
+    for i in range(len(sections) - 1):
+        for k in range(n):
+            a, b = i * n + k, i * n + (k + 1) % n
+            faces.append((a, b, b + n, a + n))
+    if cap:
+        faces.append(tuple(range(n))[::-1])
+        faces.append(tuple(range((len(sections) - 1) * n, len(sections) * n)))
+    o = _mesh(name, verts, faces, mat, smooth=smooth)
+    return _fix_normals(o)
+
+
+def ring(center, rx, ry, n=8, axis="Z", rot=0.0, p=2.0):
+    """放样用的一圈点：中心、两个半径、点数；axis 是这圈点的法线方向（Z = 水平一圈，X = 竖着一圈）。p > 2 是圆角方（下巴、手掌、鞋头）。"""
+    cx, cy, cz = center
+    pts = []
+    for k in range(n):
+        a = 2 * math.pi * k / n + rot
+        ca, sa = math.cos(a), math.sin(a)
+        u = rx * math.copysign(abs(ca) ** (2.0 / p), ca)
+        v = ry * math.copysign(abs(sa) ** (2.0 / p), sa)
+        pts.append((cx + u, cy + v, cz) if axis == "Z" else (cx, cy + u, cz + v) if axis == "X" else (cx + u, cy, cz + v))
+    return pts
+
+
+def blob(name, center, scale, mat, sub=1, jitter=0.0, seed=0, smooth=False):
+    """低细分的球（一到两级），按 scale 缩放、加固定种子的少量扰动。头、鼻子、发团、手、鞋头。"""
+    import bmesh
+    import random
+    rr = random.Random(seed)
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=sub, radius=1.0)
+    verts = []
+    for v in bm.verts:
+        j = 1.0 + rr.uniform(-jitter, jitter)
+        verts.append((center[0] + v.co.x * scale[0] * j, center[1] + v.co.y * scale[1] * j, center[2] + v.co.z * scale[2] * j))
+    faces = [tuple(vv.index for vv in f.verts) for f in bm.faces]
+    bm.free()
+    return _mesh(name, verts, faces, mat, smooth=smooth)
+
+
+def mirror(o, name):
+    """按 x = 0 镜像复制一个零件（左右手臂、腿、鞋、眼镜腿），法线翻回朝外，记进同一道工序。"""
+    me = o.data.copy()
+    for v in me.vertices:
+        v.co.x = -v.co.x
+    me.flip_normals()
+    c = _obj(name, me)
+    mw = o.matrix_world.copy()
+    mw[0][3] = -mw[0][3]
+    c.matrix_world = mw
+    for m in o.modifiers:
+        if m.type == "BEVEL":
+            _bevel(c, m.width, m.segments)
+    bpy.context.view_layer.update()
+    return c
+
+
+# ------------------------------------------------------------------ 先做顺，再切面
+def _bake(o):
+    """把修改器的结果烤进网格（确定的，每次跑出来一样）。"""
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(o.evaluated_get(dg))
+    old = o.data
+    o.modifiers.clear()
+    o.data = me
+    if old.users == 0:
+        bpy.data.meshes.remove(old)
+    bpy.context.view_layer.update()
+    return o
+
+
+def facet(o, ratio=0.3, subdiv=1):
+    """切面：先做一级表面细分（形体变顺），再用 Decimate 塌陷减到 ratio，最后平直着色。参考图那种“圆润的形被减了面”。"""
+    if subdiv:
+        m = o.modifiers.new("smooth", "SUBSURF"); m.levels = subdiv; m.render_levels = subdiv
+    d = o.modifiers.new("facet", "DECIMATE"); d.decimate_type = "COLLAPSE"; d.ratio = ratio; d.use_collapse_triangulate = True
+    _bake(o)
+    return flat(o)
+
+
+def _drop(o):
+    for i, p in enumerate(PARTS):
+        if p["obj"] is o:
+            PARTS.pop(i)
+            break
+    me = o.data
+    bpy.data.objects.remove(o, do_unlink=True)
+    if me is not None and me.users == 0:
+        (bpy.data.meshes if isinstance(me, bpy.types.Mesh) else bpy.data.curves).remove(me)
+
+
+def union(o, others):
+    """布尔并集：把 others 并进 o（躯干 + 两只袖子合成一个形体，肩线才顺）。others 用完删掉。"""
+    for x in others:
+        m = o.modifiers.new("u", "BOOLEAN"); m.operation = "UNION"; m.solver = "EXACT"; m.object = x
+        _bake(o)
+        _drop(x)
+    return o
+
+
+def cut(o, cutter):
+    """布尔差集：从 o 上挖掉 cutter（西装前下摆的圆弧开口）。cutter 用完删掉。"""
+    m = o.modifiers.new("c", "BOOLEAN"); m.operation = "DIFFERENCE"; m.solver = "EXACT"; m.object = cutter
+    _bake(o)
+    _drop(cutter)
+    return o
+
+
+def ortho(outdir, name, views=(("front", -90), ("side", 0), ("back", 90)), height=None, res=(600, 800), samples=48, key=3.6, amb=0.35):
+    """正交三视图（透明底，方便抠剪影做对照）：前上方一盏柔光 + 浅灰环境光，像参考图那样的摄影棚。返回图片路径。"""
+    from mathutils import Vector
+    os.makedirs(outdir, exist_ok=True)
+    render_setup(samples, res)
+    sc = bpy.context.scene
+    sc.render.film_transparent = True
+    sc.view_settings.view_transform = "Standard"          # 和网页里看 GLB 的颜色一致，方便对照取色
+    sc.view_settings.look = "None"
+    w = sc.world or bpy.data.worlds.new("w"); sc.world = w; w.use_nodes = True
+    bg = w.node_tree.nodes.get("Background"); bg.inputs[0].default_value = (0.78, 0.78, 0.80, 1); bg.inputs[1].default_value = amb
+    lo_, hi_ = bounds()
+    H = height or (hi_[2] - lo_[2])
+    cz = (lo_[2] + hi_[2]) / 2
+    paths = []
+    for vn, az in views:
+        cam = bpy.data.cameras.new("ortho"); cam.type = "ORTHO"; cam.ortho_scale = H * 1.12
+        o = bpy.data.objects.new("ortho", cam); sc.collection.objects.link(o)
+        a = math.radians(az)
+        o.location = (math.cos(a) * H * 4, math.sin(a) * H * 4, cz)
+        o.rotation_euler = (Vector((0, 0, cz)) - Vector(o.location)).to_track_quat("-Z", "Y").to_euler()
+        ld = bpy.data.lights.new("key", "AREA"); ld.energy = key * (H / 0.18) ** 2; ld.size = H * 0.9
+        lo = bpy.data.objects.new("key", ld); sc.collection.objects.link(lo)
+        lo.location = (math.cos(a) * H * 1.3, math.sin(a) * H * 1.3, cz + H * 2.6)
+        lo.rotation_euler = (Vector((0, 0, cz)) - Vector(lo.location)).to_track_quat("-Z", "Y").to_euler()
+        sc.camera = o
+        p = os.path.join(outdir, f"{name}_ortho_{vn}.png")
+        sc.render.filepath = p
+        bpy.ops.render.render(write_still=True)
+        bpy.data.objects.remove(o, do_unlink=True); bpy.data.objects.remove(lo, do_unlink=True)
+        paths.append(p)
+    sc.render.film_transparent = False
+    print("ORTHO", paths)
+    return paths
+
+
+# ------------------------------------------------------------------ 房间、家具、游戏场景用
+@_cached
+def pbr(name, color, rough=0.6, metal=0.0, emission=None, strength=0.0, alpha=1.0, image=None):
+    """导出 glTF 后还在的材质：只有颜色（或一张代码算出来的贴图）、粗糙度、金属度、自发光、透明度，不接任何噪声节点。"""
+    m, N, L, b = _new(name)
+    _set(b, Base_Color=(*color, 1), Metallic=metal, Roughness=rough)
+    if emission:
+        _set(b, Emission_Color=(*emission, 1), Emission_Strength=strength)
+    if alpha < 1.0:
+        _set(b, Alpha=alpha)
+        if hasattr(m, "surface_render_method"):
+            m.surface_render_method = "BLENDED"
+        else:
+            m.blend_method = "BLEND"
+    if image:
+        t = N.new("ShaderNodeTexImage")
+        t.image = bpy.data.images.load(image, check_existing=True)
+        t.interpolation = "Closest" if image.endswith("_px.png") else "Linear"
+        L.new(t.outputs["Color"], b.inputs["Base Color"])
+    return m
+
+
+def _merge_boxes(name, boxes, mat):
+    """一串方块 [(中心, 尺寸), ...] 合成一个网格对象（墙、书架这类）。"""
+    vs, fs = [], []
+    for (cx, cy, cz), (sx, sy, sz) in boxes:
+        hx, hy, hz = sx / 2, sy / 2, sz / 2
+        k = len(vs)
+        vs += [(cx - hx, cy - hy, cz - hz), (cx + hx, cy - hy, cz - hz), (cx + hx, cy + hy, cz - hz), (cx - hx, cy + hy, cz - hz),
+               (cx - hx, cy - hy, cz + hz), (cx + hx, cy - hy, cz + hz), (cx + hx, cy + hy, cz + hz), (cx - hx, cy + hy, cz + hz)]
+        fs += [tuple(k + i for i in f) for f in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))]
+    return _mesh(name, vs, fs, mat)
+
+
+def wall(name, p0, p1, t, h, mat, holes=(), z0=0.0):
+    """有厚度的墙：中线从 p0 到 p1（平面坐标），厚 t、高 h。holes = [(离 p0 的距离, 洞宽, 洞底, 洞顶), ...] 开门洞、窗洞。"""
+    (x0, y0), (x1, y1) = p0, p1
+    L_ = math.hypot(x1 - x0, y1 - y0)
+    cuts = sorted(holes)
+    boxes, s = [], 0.0
+    for a, w, b0, b1 in cuts:
+        if a > s:
+            boxes.append(((s + a) / 2, a - s, z0, z0 + h))
+        if b0 > 0:
+            boxes.append((a + w / 2, w, z0, z0 + b0))
+        if b1 < h:
+            boxes.append((a + w / 2, w, z0 + b1, z0 + h))
+        s = a + w
+    if s < L_:
+        boxes.append(((s + L_) / 2, L_ - s, z0, z0 + h))
+    o = _merge_boxes(name, [((c, 0, (zb + zt) / 2), (w, t, zt - zb)) for c, w, zb, zt in boxes], mat)
+    o.matrix_world = Matrix.Translation((x0, y0, 0)) @ Matrix.Rotation(math.atan2(y1 - y0, x1 - x0), 4, "Z")
+    bpy.context.view_layer.update()
+    return o
+
+
+def set_origin(o, where="bottom"):
+    """把原点挪到包围盒的底面中心（家具，游戏里好摆放）或几何中心，不改变物体在世界里的位置。"""
+    vs = [o.matrix_world @ v.co for v in o.data.vertices]
+    lo = Vector((min(v.x for v in vs), min(v.y for v in vs), min(v.z for v in vs)))
+    hi = Vector((max(v.x for v in vs), max(v.y for v in vs), max(v.z for v in vs)))
+    c = (lo + hi) / 2
+    if where == "bottom":
+        c.z = lo.z
+    mw = o.matrix_world.copy()
+    new = Matrix.Translation(c) @ Matrix.Rotation(mw.to_euler().z, 4, "Z")
+    o.data.transform(new.inverted() @ mw)
+    o.matrix_world = new
+    bpy.context.view_layer.update()
+    return o
+
+
+def join(name, objs, where="bottom"):
+    """把几件零件合成一个对象（一件家具一个对象，多种材质都保留），原点放在底面中心。"""
+    objs = [o for o in objs if o is not None]
+    me = bpy.data.meshes.new(name)
+    import bmesh
+    bm = bmesh.new()
+    mats = []
+    dg = bpy.context.evaluated_depsgraph_get()
+    for o in objs:
+        tmp = bpy.data.meshes.new_from_object(o.evaluated_get(dg))
+        tmp.transform(o.matrix_world)
+        remap = []
+        for m in tmp.materials:
+            if m not in mats:
+                mats.append(m)
+            remap.append(mats.index(m))
+        for p in tmp.polygons:
+            p.material_index = remap[p.material_index] if remap else 0
+        bm.from_mesh(tmp)
+        bpy.data.meshes.remove(tmp)
+    bm.to_mesh(me); bm.free()
+    for m in mats:
+        me.materials.append(m)
+    for o in objs:
+        _drop(o)
+    o = _obj(name, me)
+    return set_origin(o, where) if where else o
+
+
+def door(name, hinge, width, height, thick, mat, facing=0.0, swing=1, handle_mat=None, open_deg=0.0):
+    """门：门板是单独的对象，原点就在门轴上（游戏里绕 Z 一转就开）。facing 是门关着时门板从门轴伸出去的方向（度），swing = ±1 开向哪边。"""
+    leaf = _merge_boxes(name, [((width / 2, 0, height / 2), (width - 0.01, thick, height - 0.01))], mat)
+    if handle_mat:
+        hs = []
+        for side in (-1, 1):
+            hs += [((width - 0.08, side * (thick / 2 + 0.03), 1.0), (0.025, 0.06, 0.025)), ((width - 0.13, side * (thick / 2 + 0.06), 1.0), (0.12, 0.022, 0.022))]
+        h = _merge_boxes(name + "_handle", hs, handle_mat)
+        me = leaf.data
+        import bmesh
+        bm = bmesh.new(); bm.from_mesh(me); bm.from_mesh(h.data); bm.to_mesh(me); bm.free()
+        me.materials.append(handle_mat)
+        for p in me.polygons[6:]:
+            p.material_index = 1
+        _drop(h)
+    leaf.matrix_world = Matrix.Translation((hinge[0], hinge[1], hinge[2] if len(hinge) > 2 else 0.0)) @ Matrix.Rotation(math.radians(facing + swing * open_deg), 4, "Z")
+    leaf["hinge_open_sign"] = swing
+    bpy.context.view_layer.update()
+    return leaf
+
+
+def bookcase(name, w, d, h, shelves, mat, steps=None):
+    """书架（家具，原点在底面中心）：两侧板、背板、顶底和 shelves 层隔板。steps = [每一级的高度, ...] 就是阶梯式（一边高一边低）。"""
+    t = 0.02
+    if steps:
+        n = len(steps); sw = w / n
+        bx = [((-w / 2 + sw * (i + 0.5), 0, 0.0), sw, steps[i]) for i in range(n)]
+        boxes = []
+        for (cx, _, _), ww, hh in bx:
+            boxes += [((cx - ww / 2 + t / 2, 0, hh / 2), (t, d, hh)), ((cx + ww / 2 - t / 2, 0, hh / 2), (t, d, hh)), ((cx, d / 2 - t / 2, hh / 2), (ww, t, hh)),
+                      ((cx, 0, hh - t / 2), (ww, d, t)), ((cx, 0, t / 2), (ww, d, t))]
+            k = max(1, round(hh / 0.36))
+            boxes += [((cx, 0, hh * j / k), (ww - 2 * t, d - t, t)) for j in range(1, k)]
+    else:
+        boxes = [((-w / 2 + t / 2, 0, h / 2), (t, d, h)), ((w / 2 - t / 2, 0, h / 2), (t, d, h)), ((0, d / 2 - t / 2, h / 2), (w, t, h)),
+                 ((0, 0, h - t / 2), (w, d, t)), ((0, 0, t / 2), (w, d, t))]
+        boxes += [((0, 0, h * j / (shelves + 1)), (w - 2 * t, d - t, t)) for j in range(1, shelves + 1)]
+    return _merge_boxes(name, boxes, mat)
+
+
+def uv_planar(o, size=1.0, axes="XY", local=False, offset=(0.0, 0.0)):
+    """平面投影 UV：每 size 米铺一次贴图（地板、地毯、书脊）。size 可以是 (宽, 高)；local=True 按物体自己的坐标投影。"""
+    me = o.data
+    if not me.uv_layers:
+        me.uv_layers.new(name="UVMap")
+    uv = me.uv_layers.active.data
+    ia, ib = "XYZ".index(axes[0]), "XYZ".index(axes[1])
+    su, sv = (size, size) if isinstance(size, (int, float)) else size
+    for p in me.polygons:
+        for li in p.loop_indices:
+            v = me.vertices[me.loops[li].vertex_index].co
+            v = v if local else o.matrix_world @ v
+            uv[li].uv = ((v[ia] - offset[0]) / su, (v[ib] - offset[1]) / sv)
+    return o
+
+
+def uv_box(o, size=1.0):
+    """方盒投影 UV：每个面按它的朝向选投影平面，每 size 米铺一次（墙面）。"""
+    me = o.data
+    if not me.uv_layers:
+        me.uv_layers.new(name="UVMap")
+    uv = me.uv_layers.active.data
+    R = o.matrix_world.to_3x3()
+    for p in me.polygons:
+        n = R @ p.normal
+        ax = max(range(3), key=lambda i: abs(n[i]))
+        ia, ib = {0: (1, 2), 1: (0, 2), 2: (0, 1)}[ax]
+        for li in p.loop_indices:
+            v = o.matrix_world @ me.vertices[me.loops[li].vertex_index].co
+            uv[li].uv = (v[ia] / size, v[ib] / size)
+    return o
+
+
+def node(name, parent=None):
+    """分组节点（空物体）：导出 GLB 后就是层级里的一个节点，比如 living → living_structure。"""
+    e = bpy.data.objects.new(name, None)
+    bpy.context.scene.collection.objects.link(e)
+    if parent is not None:
+        e.parent = parent
+    return e
+
+
+def point_light(name, loc, watts, color=(1.0, 0.78, 0.5), radius=0.05):
+    """点光源（导出成 glTF 的 KHR_lights_punctual）。"""
+    ld = bpy.data.lights.new(name, "POINT"); ld.energy = watts; ld.color = color; ld.shadow_soft_size = radius
+    o = bpy.data.objects.new(name, ld)
+    bpy.context.scene.collection.objects.link(o)
+    o.location = loc
+    return o
+
+
+def clone(mark, M, tag=None):
+    """相同的零件只存一份：把一批零件原样再摆一组到 M（相对它们现在的位置），网格数据共用。
+    mark 可以是 PARTS 里的起始下标，也可以是一段 PARTS 记录的列表（原件）。用在重复的吊舱、座椅、路灯上。
+    先把倒角烤进网格，两份才真的共用同一份几何。"""
+    src = list(PARTS[mark:]) if isinstance(mark, int) else list(mark)
+    out = []
+    for p in src:
+        o = p["obj"]
+        if o.type == "MESH" and o.modifiers:
+            _bake(o)
+        c = bpy.data.objects.new(_uniq(tag + " " + p["name"].split(" ", 2)[-1] if tag else p["name"]), o.data)
+        bpy.context.scene.collection.objects.link(c)
+        c.matrix_world = M @ o.matrix_world
+        PARTS.append(dict(name=c.name, obj=c, stage=p["stage"]))
+        out.append(c)
+    bpy.context.view_layer.update()
     return out

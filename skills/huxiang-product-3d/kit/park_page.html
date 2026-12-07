@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>梦幻乐园</title>
+<meta name="claude:search" content="一座可以逛的三维游乐园，黄昏里有旋转木马、咖啡杯、飞椅、热气球、海盗船、过山车、马戏团、跳楼机和摩天轮。进园时设施都暗着，点一个设施把它点亮，它就转起来、响起八音盒；还可以坐上去，从木马、吊舱、秋千或过山车的座位上看乐园。全部点亮后放烟花。3D amusement park, theme park, carousel, ferris wheel, roller coaster.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600&display=swap" rel="stylesheet">
+<style>
+  /* 一屏的乐园：画面铺满；左上是园名和进度，底部是当前设施的名字和三个动作。只做黄昏这一个视觉世界。 */
+  :root {
+    color-scheme: dark;
+    --night: #17163a; --blush: #f6b4c4; --cream: #fff1da; --gold: #f2c46a; --ink: #2a2140; --panel: rgba(38, 30, 62, .66);
+    --font-display: "Noto Serif SC", "Songti SC", "STSong", serif;
+    --font-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--night); color: var(--cream); font-family: var(--font-body); overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  #stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  header { position: fixed; left: 18px; top: 16px; right: 18px; display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; pointer-events: none; }
+  h1 { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: clamp(20px, 3vw, 30px); letter-spacing: .1em; text-shadow: 0 1px 12px rgba(20, 16, 50, .8); }
+  #hint { margin: 4px 0 0; font-size: 13px; color: rgba(255, 241, 218, .84); text-shadow: 0 1px 10px rgba(20, 16, 50, .8); max-width: 26em; line-height: 1.5; }
+  #lamps { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; pointer-events: auto; max-width: min(62vw, 520px); }
+  .lamp { font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(242, 196, 106, .45); background: var(--panel); color: rgba(255, 241, 218, .7); cursor: pointer; }
+  .lamp[data-lit="1"] { background: var(--gold); color: var(--ink); border-color: var(--gold); }
+  .lamp[aria-current="true"] { outline: 2px solid var(--cream); outline-offset: 1px; }
+  #dock { position: fixed; left: 0; right: 0; bottom: 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0 14px; pointer-events: none; }
+  #name { font-family: var(--font-display); font-size: 20px; letter-spacing: .12em; text-shadow: 0 1px 12px rgba(20, 16, 50, .9); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; pointer-events: auto; }
+  button.act { font: inherit; font-size: 14px; color: var(--cream); cursor: pointer; padding: 9px 16px; border-radius: 999px; border: 1px solid rgba(242, 196, 106, .55);
+    background: var(--panel); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  button.act:hover { background: rgba(74, 58, 110, .8); }
+  button.act.primary { background: var(--gold); color: var(--ink); border-color: var(--gold); }
+  button.act[disabled] { opacity: .4; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  #status { position: fixed; left: 0; right: 0; top: 45%; text-align: center; font-size: 14px; letter-spacing: .1em; pointer-events: none; text-shadow: 0 1px 10px rgba(20, 16, 50, .9); }
+  #status[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<header>
+  <div><h1>梦幻乐园</h1><p id="hint">天快黑了，设施还没开。点一个设施，把它点亮。</p></div>
+  <div id="lamps" aria-label="设施"></div>
+</header>
+<div id="status" role="status">正在开园</div>
+<div id="dock">
+  <div id="name">入口</div>
+  <div class="row">
+    <button class="act" id="prev" type="button" aria-label="上一个设施">‹</button>
+    <button class="act primary" id="light" type="button">点亮</button>
+    <button class="act" id="ride" type="button">坐上去</button>
+    <button class="act" id="over" type="button">看全园</button>
+    <button class="act" id="sound" type="button" aria-pressed="true">声音开</button>
+    <button class="act" id="next" type="button" aria-label="下一个设施">›</button>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const RIG = /*RIG*/{};
+const ASSETS = /*ASSETS*/{};
+const LOCAL = location.hostname === 'localhost';
+const url = (n) => (LOCAL || !ASSETS[n]) ? n + '.glb' : ASSETS[n];
+const $ = (id) => document.getElementById(id);
+const TAU = Math.PI * 2;
+// 建模用的坐标是 x 右、y 往里、z 上；网页里是 x 右、y 上、z 朝外
+const B = (x, y, z) => new THREE.Vector3(x, z, -y);
+
+const stage = $('stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.85;
+stage.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(42, 1, 0.15, 900);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.minDistance = 4; controls.maxDistance = 150; controls.maxPolarAngle = Math.PI * 0.505;
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+
+{ // 天、星、地
+  const c = document.createElement('canvas'); c.width = 4; c.height = 512; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 512);
+  [[0, '#12123c'], [0.42, '#2f2a72'], [0.62, '#6a4f9c'], [0.80, '#c983ad'], [1, '#eb9fb3']].forEach(([p, col]) => gr.addColorStop(p, col));
+  g.fillStyle = gr; g.fillRect(0, 0, 4, 512);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; scene.background = t;
+  const p = [];
+  for (let i = 0; i < 1100; i++) { const a = Math.random() * TAU, e = 0.1 + Math.random() * 1.45; p.push(420 * Math.cos(e) * Math.cos(a), 420 * Math.sin(e), 420 * Math.cos(e) * Math.sin(a)); }
+  const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  scene.add(new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xfff4e0, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0.9 })));
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(420, 96), new THREE.MeshStandardMaterial({ color: 0x25203f, roughness: 0.5, metalness: 0.1 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = -0.02; scene.add(ground);
+}
+const hemi = new THREE.HemisphereLight(0xb9a8ff, 0x3a2a55, 0.5); scene.add(hemi);
+const key = new THREE.DirectionalLight(0xffd9c2, 0.75); key.position.set(-40, 50, 60); scene.add(key);
+const rim = new THREE.DirectionalLight(0x9fb6ff, 0.4); rim.position.set(50, 30, -60); scene.add(rim);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.26, 0.45, 0.92));
+composer.addPass(new OutputPass());
+
+// ------------------------------------------------------------------ 载入：一个设施的两千个零件，按“谁跟谁一起动”分组，同组同材质合并
+function build(gltf, classify, makeGroup) {
+  gltf.scene.updateMatrixWorld(true);
+  const buckets = new Map(), bulbs = [];
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const gk = classify(o.name || '');
+    let g = o.geometry.clone();
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+    if (g.index) g = g.toNonIndexed();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    g.applyMatrix4(o.matrixWorld);
+    const kk = gk + '|' + o.material.uuid;
+    if (!buckets.has(kk)) buckets.set(kk, { gk, material: o.material, list: [] });
+    buckets.get(kk).list.push(g);
+  });
+  const groups = {};
+  for (const b of buckets.values()) {
+    const merged = mergeGeometries(b.list, false); b.list.forEach(g => g.dispose());
+    if (!merged) continue;
+    if (!groups[b.gk]) groups[b.gk] = makeGroup(b.gk);
+    const G = groups[b.gk];
+    if (G.userData.inv) merged.applyMatrix4(G.userData.inv);
+    b.material.side = THREE.DoubleSide; b.material.envMapIntensity = 0.32;
+    if (/bulb|glow/i.test(b.material.name)) { b.material.userData.base = /glow/i.test(b.material.name) ? 2.2 : 2.4; bulbs.push(b.material); }
+    G.add(new THREE.Mesh(merged, b.material));
+  }
+  return { groups, bulbs };
+}
+const tr = (v) => new THREE.Matrix4().makeTranslation(-v.x, -v.y, -v.z);
+
+// ------------------------------------------------------------------ 五个设施：放在哪、怎么动、坐在哪
+const HUB = 14.7, FR = 11.0, GS = 1.18;
+const rides = [
+  { id: 'carousel', name: '旋转木马', at: [-13, 17], rot: 0, r: 5, h: 8.6, period: 26, tune: [0, 4, 7, 12, 7, 4, 9, 7, 5, 9, 12, 9, 7, 4, 2, 4], key: 62, bpm: 132,
+    classify: (n) => { const h = /^Horse_(\d\d)_/.exec(n); return /^Step_/.test(n) ? 'fixed' : (h && !/pole/.test(n)) ? 'h' + h[1] : 'turn'; },
+    setup(R) {
+      R.turn = new THREE.Group(); R.root.add(R.turn); R.horses = [];
+      R.make = (gk) => { if (gk === 'fixed') return R.root; if (gk === 'turn') return R.turn;
+        const G = new THREE.Group(); R.turn.add(G); const idx = +gk.slice(1), outer = idx <= 10, i = outer ? idx - 1 : idx - 11;
+        const ph = TAU * (i * 0.37 + (outer ? 0 : 0.5)); R.horses.push({ G, ph, rest: 0.34 * (0.5 + 0.5 * Math.sin(ph)), idx }); return G; };
+    },
+    seat(R) { const h = R.horses.find(x => x.idx === 1); const s = new THREE.Object3D(); s.position.set(3.3, 0.5 + 1.02 + 0.17 + 0.62, 0); h.G.add(s); return s; },
+    tick(R, t, k) { const a = t * TAU / 26; R.turn.rotation.y = a; for (const h of R.horses) h.G.position.y = (0.34 * (0.5 + 0.5 * Math.sin(h.ph + a * 3)) - h.rest) * k; } },
+  { id: 'swing', name: '飞椅', at: [-22, 34], rot: 0, r: 7, h: 12, period: 7, tune: [0, 7, 4, 7, 12, 7, 4, 7, 2, 9, 5, 9, 14, 9, 5, 9], key: 67, bpm: 168,
+    classify: (n) => { const c = /^Chair_(\d\d)_/.exec(n); return c ? 'c' + c[1] : /^Rotor_/.test(n) ? 'rotor' : 'fixed'; },
+    setup(R) {
+      R.rotor = new THREE.Group(); R.root.add(R.rotor); R.chairs = [];
+      R.make = (gk) => { if (gk === 'fixed') return R.root; if (gk === 'rotor') return R.rotor;
+        const i = +gk.slice(1) - 1, p = RIG.swing.pivots[i], piv = B(p[0], p[1], p[2]);
+        const G = new THREE.Group(); G.position.copy(piv); G.userData.inv = tr(piv); R.rotor.add(G);
+        R.chairs.push({ G, axis: new THREE.Vector3(Math.sin(p[3]), 0, Math.cos(p[3])), i }); return G; };
+    },
+    seat(R) { const c = R.chairs.find(x => x.i === 0); const s = new THREE.Object3D(); s.position.set(0, -RIG.swing.chain + 0.72, 0); c.G.add(s); return s; },
+    tick(R, t, k) { R.rotor.rotation.y = t * TAU / 7; for (const c of R.chairs) c.G.quaternion.setFromAxisAngle(c.axis, 0.66 * k * (c.i < 16 ? 1 : 0.8) + 0.03 * Math.sin(t * 1.7 + c.i)); } },
+  { id: 'coaster', name: '过山车', at: [40, 40], rot: -Math.PI / 2, r: 22, h: 16, box: [44, 18], vd: [-1, 0.2], period: 1, tune: [0, 3, 7, 10, 12, 10, 7, 3, 5, 8, 12, 15, 17, 15, 12, 8], key: 57, bpm: 176,
+    classify: (n) => { const c = /^Car_(\d)_/.exec(n); return c ? 'car' + c[1] : 'fixed'; },
+    setup(R) {
+      const P = RIG.coaster.path, N = RIG.coaster.n, DS = RIG.coaster.ds;
+      R.frame = (s, M) => { const f = ((s / DS) % N + N) % N, i = Math.floor(f), u = f - i, a = P[i], b = P[(i + 1) % N], L = (j) => a[j] + (b[j] - a[j]) * u;
+        const t = new THREE.Vector3(L(3), L(4), L(5)).normalize(), up = new THREE.Vector3(L(6), L(7), L(8)).normalize();
+        const left = new THREE.Vector3().crossVectors(up, t).normalize(); up.crossVectors(t, left).normalize();
+        const p = new THREE.Vector3(L(0), L(1), L(2)).addScaledVector(up, 0.06);
+        M.makeBasis(B(t.x, t.y, t.z), B(up.x, up.y, up.z), B(left.x, left.y, left.z).negate()); M.setPosition(B(p.x, p.y, p.z)); return L(2); };
+      R.cars = []; R.s = RIG.coaster.cars[0]; R.v = 0;
+      R.make = (gk) => { if (gk === 'fixed') return R.root; const k = +gk.slice(3) - 1; const G = new THREE.Group(); G.matrixAutoUpdate = false;
+        const M = new THREE.Matrix4(); R.frame(RIG.coaster.cars[k], M); G.matrix.copy(M); G.userData.inv = M.clone().invert(); R.root.add(G); R.cars[k] = G; return G; };
+    },
+    seat(R) { const s = new THREE.Object3D(); s.position.set(0.30, 1.22, 0); s.rotation.y = -Math.PI / 2; R.cars[0].add(s); return s; },
+    tick(R, t, k, dt) {
+      const [l0, l1] = RIG.coaster.lift, Lh = RIG.coaster.length, s = ((R.s % Lh) + Lh) % Lh; const M = new THREE.Matrix4();
+      const z = R.frame(R.s, M); let v = Math.sqrt(Math.max(9, 19.6 * (15.3 - z) + 9)) * 0.8;
+      if (s > l0 - 4 && s < l1) v = 3.6; if (s < l0 - 4 || s > Lh - 6) v = Math.min(v, 3.2);
+      R.v += (v - R.v) * Math.min(1, dt * 2.5); R.s += R.v * k * dt;
+      R.cars.forEach((G, i) => { R.frame(R.s - 2.35 * i, G.matrix); G.matrixWorldNeedsUpdate = true; }); } },
+  { id: 'circus', name: '马戏团', at: [-34, 58], rot: 0.81, r: 13, h: 17, vd: [0.72, 0.7], period: 1, tune: [0, 4, 7, 4, 5, 9, 12, 9, 7, 11, 14, 11, 12, 7, 4, 0], key: 60, bpm: 150,
+    classify: () => 'fixed', setup(R) { R.make = () => R.root; }, tick() {} },
+  { id: 'ferris', name: '摩天轮', at: [10, 70], rot: 0, r: 13, h: 26, period: 70, tune: [0, 7, 12, 16, 12, 7, 5, 12, 17, 12, 4, 11, 16, 11, 7, 12], key: 55, bpm: 96,
+    classify: (n) => { const g = /^Gondola_(\d\d)_/.exec(n); return g ? 'g' + g[1] : /^Wheel_/.test(n) ? 'wheel' : 'fixed'; },
+    setup(R) {
+      const hub = new THREE.Vector3(0, HUB, 0);
+      R.wheel = new THREE.Group(); R.wheel.position.copy(hub); R.wheel.userData.inv = tr(hub); R.root.add(R.wheel); R.gond = [];
+      R.piv = (i, th) => { const a = -Math.PI / 2 + TAU * i / 16 + th; return new THREE.Vector3(FR * Math.cos(a), HUB + FR * Math.sin(a), 0); };
+      R.make = (gk) => { if (gk === 'fixed') return R.root; if (gk === 'wheel') return R.wheel;
+        const i = +gk.slice(1) - 1, G = new THREE.Group(), p = R.piv(i, 0); G.position.copy(p); G.userData.inv = tr(p); R.root.add(G); R.gond.push({ G, i }); return G; };
+    },
+    seat(R) { const g = R.gond.find(x => x.i === 0); const s = new THREE.Object3D(); s.position.set(0.2, -1.28 * GS, 0.1); s.rotation.set(-0.18, Math.PI, 0, 'YXZ'); g.G.add(s); return s; },
+    tick(R, t) { const th = t * TAU / 70; R.wheel.rotation.z = th; for (const g of R.gond) g.G.position.copy(R.piv(g.i, th)); } },
+
+  { id: 'teacups', name: '咖啡杯', at: [13, 16], rot: 0, r: 7, h: 4, tune: [0, 2, 4, 7, 9, 7, 4, 2, 5, 7, 9, 12, 14, 12, 9, 7], key: 65, bpm: 160,
+    classify: (n) => { const c = /^Cup_(\d\d)_/.exec(n); return c ? 'c' + c[1] : /^Main_/.test(n) ? 'main' : 'fixed'; },
+    setup(R) {
+      R.main = new THREE.Group(); R.root.add(R.main); R.cups = [];
+      R.make = (gk) => { if (gk === 'fixed') return R.root; if (gk === 'main') return R.main;
+        const i = +gk.slice(1) - 1, p = RIG.teacups.pivots[i], piv = B(p[0], p[1], 0);
+        const G = new THREE.Group(); G.position.copy(piv); G.userData.inv = tr(piv); R.main.add(G); R.cups.push({ G, i, w: (1.3 + 0.55 * (i % 3)) * (i % 2 ? 1 : -1) }); return G; };
+    },
+    seat(R) { const c = R.cups.find(x => x.i === 0); const s = new THREE.Object3D(); s.position.set(0.5, 1.32, 0); s.rotation.y = Math.PI / 2; c.G.add(s); return s; },
+    tick(R, t) { R.main.rotation.y = t * TAU / 16; for (const c of R.cups) c.G.rotation.y = t * c.w; } },
+  { id: 'balloons', name: '热气球', at: [18, 36], rot: 0, r: 8.5, h: 11.5, tune: [0, 5, 9, 12, 9, 5, 7, 11, 14, 11, 7, 4, 5, 9, 12, 17], key: 58, bpm: 110,
+    classify: (n) => { const b = /^Balloon_(\d\d)_/.exec(n); return b ? 'b' + b[1] : /^Rotor_/.test(n) ? 'rotor' : 'fixed'; },
+    setup(R) {
+      R.rotor = new THREE.Group(); R.root.add(R.rotor); R.bal = [];
+      R.make = (gk) => { if (gk === 'fixed') return R.root; if (gk === 'rotor') return R.rotor;
+        const i = +gk.slice(1) - 1, a = TAU * i / 8, piv = B(6.5 * Math.cos(a), 6.5 * Math.sin(a), 10.0);
+        const G = new THREE.Group(); G.position.copy(piv); G.userData.inv = tr(piv); R.rotor.add(G); R.bal.push({ G, i, y: piv.y }); return G; };
+    },
+    seat(R) { const b = R.bal.find(x => x.i === 0); const s = new THREE.Object3D(); s.position.set(0, -4.42, 0); s.rotation.set(-0.1, -0.5, 0, 'YXZ'); b.G.add(s); return s; },
+    tick(R, t, k) { R.rotor.rotation.y = t * TAU / 22; for (const b of R.bal) { b.G.position.y = b.y + 0.45 * k * Math.sin(t * 0.9 + b.i * 0.8); b.G.rotation.z = 0.05 * k * Math.sin(t * 0.7 + b.i); } } },
+  { id: 'ship', name: '海盗船', at: [0, 45], rot: 0, r: 7.5, h: 12, tune: [0, 3, 7, 12, 10, 7, 3, 7, 5, 8, 12, 15, 12, 8, 7, 3], key: 55, bpm: 126,
+    classify: (n) => /^Boat_/.test(n) ? 'boat' : 'fixed',
+    setup(R) { const piv = new THREE.Vector3(0, 11, 0); R.boat = new THREE.Group(); R.boat.position.copy(piv); R.boat.userData.inv = tr(piv); R.root.add(R.boat);
+      R.make = (gk) => gk === 'fixed' ? R.root : R.boat; },
+    seat(R) { const s = new THREE.Object3D(); s.position.set(3.25, -6.42, 0); s.rotation.y = Math.PI / 2; R.boat.add(s); return s; },
+    tick(R, t, k) { R.boat.rotation.z = 1.02 * k * Math.sin(t * TAU / 5.6); } },
+  { id: 'tower', name: '跳楼机', at: [-12, 70], rot: 0, r: 5, h: 34, tune: [0, 7, 12, 19, 24, 19, 12, 7, 0, 5, 12, 17, 24, 17, 12, 5], key: 50, bpm: 120,
+    classify: (n) => /^Ring_/.test(n) ? 'ring' : 'fixed',
+    setup(R) { R.ring = new THREE.Group(); R.root.add(R.ring); R.make = (gk) => gk === 'fixed' ? R.root : R.ring; },
+    seat(R) { const s = new THREE.Object3D(); s.position.set(2.25, 2.25, 0); s.rotation.y = -Math.PI / 2; R.ring.add(s); return s; },
+    tick(R, t, k) { const p = t % 30, H = 24.5; let y;                      // 慢慢升上去，停一下，掉下来
+      if (p < 14) { const u = p / 14; y = H * u * u * (3 - 2 * u); } else if (p < 16.5) y = H; else if (p < 18.8) { const u = (p - 16.5) / 2.3; y = H * (1 - u * u * 0.96); }
+      else if (p < 20.5) { const u = (p - 18.8) / 1.7; y = H * 0.04 * (1 - u) * (1 - u); } else y = 0;
+      R.ring.position.y = y * Math.min(1, k * 1.5); } },
+];
+const ORDER = ['carousel', 'teacups', 'swing', 'balloons', 'ship', 'coaster', 'circus', 'tower', 'ferris'];
+rides.sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
+const ALL = rides.length;
+
+// ------------------------------------------------------------------ 声音：每个设施一段八音盒，走近了响
+let actx = null, soundOn = true; const master = { g: null };
+function audio() { if (actx) return actx; try { actx = new (window.AudioContext || window.webkitAudioContext)(); master.g = actx.createGain(); master.g.gain.value = 0.5; master.g.connect(actx.destination); } catch (e) { actx = null; } return actx; }
+function chime(R, when, midi) {
+  const f = 440 * Math.pow(2, (midi - 69) / 12);
+  for (const [m, a] of [[1, 0.5], [3.01, 0.12], [5.4, 0.05]]) {
+    const o = actx.createOscillator(), g = actx.createGain(); o.type = 'sine'; o.frequency.value = f * m;
+    g.gain.setValueAtTime(0.0001, when); g.gain.exponentialRampToValueAtTime(a, when + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, when + 1.1 / m + 0.25);
+    o.connect(g); g.connect(R.gain); o.start(when); o.stop(when + 1.6);
+  }
+}
+function music(R) {
+  if (!actx || !R.lit) return;
+  if (!R.gain) { R.gain = actx.createGain(); R.gain.gain.value = 0; R.gain.connect(master.g); R.step = 0; R.next = actx.currentTime + 0.1; }
+  const beat = 60 / R.bpm / 2;
+  while (R.next < actx.currentTime + 0.25) {
+    const n = R.tune[R.step % R.tune.length]; chime(R, R.next, R.key + 12 + n);
+    if (R.step % 4 === 0) chime(R, R.next, R.key - 12 + R.tune[(R.step + 8) % R.tune.length] % 12);
+    R.step++; R.next += beat;
+  }
+  const d = camera.position.distanceTo(R.center); const vol = THREE.MathUtils.clamp(1.5 - d / 45, 0.04, 1) * (riding && riding !== R ? 0.3 : 1);
+  R.gain.gain.setTargetAtTime(soundOn ? vol * 0.55 : 0, actx.currentTime, 0.3);
+}
+
+// ------------------------------------------------------------------ 烟花
+const sparks = []; let showUntil = 0, nextBurst = 0;
+function burst(now) {
+  const n = 170, pos = new Float32Array(n * 3), vel = [];
+  const c = new THREE.Vector3(THREE.MathUtils.randFloatSpread(130), 42 + Math.random() * 30, -75 - Math.random() * 60);
+  for (let i = 0; i < n; i++) { const v = new THREE.Vector3().randomDirection().multiplyScalar(7 + Math.random() * 9); vel.push(v); pos.set([c.x, c.y, c.z], i * 3); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const col = new THREE.Color().setHSL([0.93, 0.12, 0.45, 0.6, 0.78][Math.floor(Math.random() * 5)], 0.9, 0.72);
+  const m = new THREE.PointsMaterial({ color: col, size: 2.6, sizeAttenuation: false, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  const pts = new THREE.Points(g, m); scene.add(pts); sparks.push({ pts, vel, born: now });
+  if (actx && soundOn) { const o = actx.createOscillator(), gg = actx.createGain(); o.type = 'triangle'; o.frequency.setValueAtTime(90, actx.currentTime); o.frequency.exponentialRampToValueAtTime(40, actx.currentTime + 0.5);
+    gg.gain.setValueAtTime(0.25, actx.currentTime); gg.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + 0.7); o.connect(gg); gg.connect(master.g); o.start(); o.stop(actx.currentTime + 0.75); }
+}
+function fireworks(now, dt) {
+  if (now < showUntil && now > nextBurst) { burst(now); nextBurst = now + 0.35 + Math.random() * 0.9; }
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i], age = now - s.born, a = s.pts.geometry.attributes.position;
+    for (let j = 0; j < s.vel.length; j++) { const v = s.vel[j]; v.multiplyScalar(1 - 1.1 * dt); v.y -= 3.2 * dt; a.setXYZ(j, a.getX(j) + v.x * dt, a.getY(j) + v.y * dt, a.getZ(j) + v.z * dt); }
+    a.needsUpdate = true; s.pts.material.opacity = Math.max(0, 1 - age / 2.2);
+    if (age > 2.2) { scene.remove(s.pts); s.pts.geometry.dispose(); s.pts.material.dispose(); sparks.splice(i, 1); }
+  }
+}
+
+// ------------------------------------------------------------------ 把设施摆进乐园
+const proxies = []; let loaded = 0;
+const loader = new GLTFLoader();
+function place(R) {
+  R.root = new THREE.Group(); R.root.position.set(R.at[0], 0, -R.at[1]); R.root.rotation.y = R.rot; scene.add(R.root);
+  R.center = new THREE.Vector3(R.at[0], R.h * 0.45, -R.at[1]); R.lit = false; R.k = 0; R.t = 0; R.bulbs = [];
+  const proxy = new THREE.Mesh(R.box ? new THREE.BoxGeometry(R.box[0], R.h, R.box[1]) : new THREE.CylinderGeometry(R.r, R.r, R.h, 16), new THREE.MeshBasicMaterial({ visible: false }));
+  proxy.position.set(0, R.h / 2, 0); proxy.userData.ride = R; R.root.add(proxy); proxies.push(proxy);
+  if (!R.box) { const apron = new THREE.Mesh(new THREE.CircleGeometry(R.r + 2.5, 48), new THREE.MeshStandardMaterial({ color: 0x3a3358, roughness: 0.6 }));
+    apron.rotation.x = -Math.PI / 2; apron.position.set(R.at[0], 0.0, -R.at[1]); scene.add(apron); }
+  R.light = new THREE.PointLight(0xffcf8a, 0, R.r * 5, 1.6); R.light.position.set(R.at[0], Math.min(R.h * 0.5, 7), -R.at[1] + R.r * 0.4); scene.add(R.light);
+  R.setup(R);
+  loader.load(url(R.id), (gltf) => {
+    const out = build(gltf, R.classify, R.make); R.bulbs = out.bulbs; R.ready = true; R.seatObj = R.seat ? R.seat(R) : null; setLit(R, R.lit, true);
+    if (++loaded === ALL + 2) $('status').hidden = true; else $('status').textContent = '正在开园 ' + loaded + '/' + (ALL + 2); refresh();
+  }, undefined, () => { $('status').textContent = R.name + '没有载入成功，请刷新页面再试一次'; });
+}
+rides.forEach(place);
+loader.load(url('gate'), (gltf) => { // 大门和路灯从一开始就亮着
+  const root = new THREE.Group(); scene.add(root); const out = build(gltf, () => 'fixed', () => root); out.bulbs.forEach(m => m.emissiveIntensity = 2.4);
+  if (++loaded === ALL + 2) $('status').hidden = true;
+}, undefined, () => {});
+loader.load(url('scenery'), (gltf) => { // 喷泉、小吃车、树、长椅
+  const root = new THREE.Group(); scene.add(root); const out = build(gltf, () => 'fixed', () => root); out.bulbs.forEach(m => m.emissiveIntensity = 2.4);
+  if (++loaded === ALL + 2) $('status').hidden = true;
+}, undefined, () => {});
+{ // 从大门往里的路，和大门口的一点暖光
+  const pm = new THREE.MeshStandardMaterial({ color: 0x3a3358, roughness: 0.6 });
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(7, 78), pm); road.rotation.x = -Math.PI / 2; road.position.set(0, 0.0, -39); scene.add(road);
+  const plaza = new THREE.Mesh(new THREE.CircleGeometry(10, 48), pm); plaza.rotation.x = -Math.PI / 2; plaza.position.set(0, 0.0, -26); scene.add(plaza);
+  for (const [x0, y0, x1, y1] of [[0, 26, -13, 17], [0, 26, 13, 16], [0, 26, -22, 34], [0, 26, 18, 36], [0, 45, -34, 58], [0, 62, -12, 70], [0, 62, 10, 70], [18, 36, 31, 40]]) {
+    const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy), m = new THREE.Mesh(new THREE.PlaneGeometry(L, 4.5), pm);
+    m.rotation.set(-Math.PI / 2, 0, Math.atan2(dy, dx)); m.position.set((x0 + x1) / 2, 0.0, -(y0 + y1) / 2); scene.add(m); }
+  const FL = new THREE.PointLight(0xffcf8a, 40, 45, 1.6); FL.position.set(0, 5, -26); scene.add(FL);
+  const L = new THREE.PointLight(0xffcf8a, 30, 40, 1.6); L.position.set(0, 4, 3); scene.add(L);
+}
+function setLit(R, on, quiet) {
+  R.lit = on; if (!quiet && on) { audio(); if (actx && actx.state === 'suspended') actx.resume(); }
+  refresh();
+  if (!quiet && rides.every(x => x.lit)) { showUntil = clock.elapsedTime + 45; nextBurst = 0; $('hint').textContent = '全园都亮了。抬头看。'; }
+}
+
+// ------------------------------------------------------------------ 看哪里：全园、某个设施、坐上去
+let current = -1, riding = null, look = { yaw: 0, pitch: 0 }, fly = null;
+const HOME = { pos: new THREE.Vector3(-16, 34, 46), tgt: new THREE.Vector3(0, 8, -42) };
+function goto(pos, tgt) { fly = { p0: camera.position.clone(), t0: controls.target.clone(), p1: pos, t1: tgt, u: 0 }; }
+function view(R) { const d = Math.max(R.r * 2.3, R.h * 1.5), v = R.vd || [-0.35, 1]; return { pos: new THREE.Vector3(R.at[0] + d * v[0], R.h * 0.42 + 2, -R.at[1] + d * v[1]), tgt: new THREE.Vector3(R.at[0], R.h * 0.42, -R.at[1]) }; }
+function select(i) { if (riding) getOff(); current = i; if (i < 0) goto(HOME.pos.clone(), HOME.tgt.clone()); else { const v = view(rides[i]); goto(v.pos, v.tgt); } refresh(); }
+function getOff() { riding = null; controls.enabled = true; camera.fov = 42; camera.updateProjectionMatrix(); const R = rides[current]; const v = view(R); camera.position.copy(v.pos); controls.target.copy(v.tgt); refresh(); }
+function refresh() {
+  const R = current >= 0 ? rides[current] : null;
+  $('name').textContent = riding ? riding.name + ' · 拖动可以四处看' : R ? R.name : '入口';
+  $('light').textContent = R && R.lit ? '已点亮' : '点亮'; $('light').disabled = !R || R.lit || !R.ready;
+  $('ride').textContent = riding ? '下来' : '坐上去'; $('ride').disabled = !R || !R.lit || !R.seat || !R.ready;
+  $('ride').classList.toggle('primary', !!(R && R.lit && R.seat && !riding)); $('light').classList.toggle('primary', !!(R && !R.lit));
+  const n = rides.filter(x => x.lit).length;
+  if (n < ALL && !riding) $('hint').textContent = n === 0 ? '天快黑了，设施还没开。点一个设施，把它点亮。' : '已经点亮 ' + n + ' 个，还有 ' + (ALL - n) + ' 个暗着。';
+  document.querySelectorAll('.lamp').forEach((b, i) => { b.dataset.lit = rides[i].lit ? '1' : '0'; b.setAttribute('aria-current', String(i === current)); });
+}
+rides.forEach((R, i) => { const b = document.createElement('button'); b.className = 'lamp'; b.type = 'button'; b.textContent = R.name; b.addEventListener('click', () => select(i)); $('lamps').appendChild(b); });
+$('light').addEventListener('click', () => { if (current >= 0) setLit(rides[current], true); });
+$('ride').addEventListener('click', () => { if (riding) return getOff(); const R = rides[current]; if (!R || !R.seatObj) return; riding = R; look.yaw = look.pitch = 0; controls.enabled = false; camera.fov = 62; camera.updateProjectionMatrix(); refresh(); });
+$('over').addEventListener('click', () => select(-1));
+$('prev').addEventListener('click', () => select((current + ALL) % (ALL + 1) - 1 < -1 ? ALL - 1 : (current <= -1 ? ALL - 1 : current - 1)));
+$('next').addEventListener('click', () => select(current >= ALL - 1 ? -1 : current + 1));
+$('sound').addEventListener('click', () => { soundOn = !soundOn; $('sound').textContent = soundOn ? '声音开' : '声音关'; $('sound').setAttribute('aria-pressed', String(soundOn)); if (soundOn) { audio(); if (actx && actx.state === 'suspended') actx.resume(); } });
+
+// 点设施：按下和抬起几乎没动才算点
+const ray = new THREE.Raycaster(); let down = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; });
+renderer.domElement.addEventListener('pointermove', (e) => { if (riding && down && (e.buttons & 1 || e.pointerType === 'touch')) { look.yaw -= e.movementX * 0.004; look.pitch = THREE.MathUtils.clamp(look.pitch - e.movementY * 0.004, -1.1, 1.1); } });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!down || riding) { down = null; return; }
+  const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y); down = null; if (moved > 6) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+  const hit = ray.intersectObjects(proxies)[0]; if (hit) select(rides.indexOf(hit.object.userData.ride));
+});
+window.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight') $('next').click(); if (e.key === 'ArrowLeft') $('prev').click(); });
+
+function resize() { const w = stage.clientWidth, h = stage.clientHeight; renderer.setSize(w, h, false); composer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+window.addEventListener('resize', resize); resize();
+camera.position.copy(HOME.pos); controls.target.copy(HOME.tgt); controls.update(); refresh();
+
+const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const clock = new THREE.Clock(); const q = new THREE.Quaternion(), e = new THREE.Euler(0, 0, 0, 'YXZ');
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05), now = clock.elapsedTime;
+  for (const R of rides) {
+    R.k += ((R.lit ? 1 : 0) - R.k) * Math.min(1, dt * 0.6);                      // 点亮后慢慢转起来
+    if (!R.ready) continue;
+    const speed = still && riding !== R ? 0.15 : 1; R.t += dt * R.k * speed;
+    R.tick(R, R.t, R.k, dt * speed);
+    for (const m of R.bulbs) m.emissiveIntensity = m.userData.base * Math.min(1, R.k * 2.5);
+    R.light.intensity = 60 * Math.min(1, R.k * 2.5) * (R.r / 8);
+    music(R);
+  }
+  if (fly) { fly.u = Math.min(1, fly.u + dt / 1.4); const s = fly.u * fly.u * (3 - 2 * fly.u); camera.position.lerpVectors(fly.p0, fly.p1, s); controls.target.lerpVectors(fly.t0, fly.t1, s); if (fly.u >= 1) fly = null; }
+  if (riding) {
+    riding.seatObj.updateWorldMatrix(true, false); riding.seatObj.matrixWorld.decompose(camera.position, q, new THREE.Vector3());
+    e.set(look.pitch, look.yaw, 0); camera.quaternion.copy(q).multiply(new THREE.Quaternion().setFromEuler(e));
+  } else controls.update();
+  fireworks(now, dt);
+  composer.render();
+});
+</script>
+</body>
+</html>
